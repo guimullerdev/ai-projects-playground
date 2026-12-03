@@ -1,0 +1,8 @@
+node_modules/
+
+# Personal Claude Code files (everyone has their own)
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Working copies created by sessions/agents running in a worktree
+.claude/worktrees/
