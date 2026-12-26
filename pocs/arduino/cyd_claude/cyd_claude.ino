@@ -1,4 +1,5 @@
-// Painel do Claude Code no ESP32-2432S028 (CYD): mostra o uso em tres telas, trocadas pelo toque.
+// Painel do Claude Code no ESP32-2432S028 (CYD): mostra o uso em tres telas e avisa
+// quando uma sessao termina ou espera resposta.
 // Conversa por USB com host/daemon.py, uma mensagem JSON por linha (protocolo no README).
 // Bibliotecas: Arduino_GFX_Library, XPT2046_Touchscreen e ArduinoJson.
 // Placa na IDE: ESP32 Dev Module, Upload Speed 115200.
@@ -14,7 +15,10 @@ const uint32_t SEM_DADOS_MS = 60000;
 const uint32_t ESTAVEL_MS = 15, SOLTO_MS = 60;  // filtram o ruido do toque
 const size_t LINHA_MAX = 2048;
 
-const uint16_t FUNDO = 0x0000, TEXTO = 0xFFFF, CINZA = 0x9CD3, PAINEL = 0x2124, LARANJA = 0xDBAA;
+const uint16_t FUNDO = 0x0000, TEXTO = 0xFFFF, CINZA = 0x9CD3, PAINEL = 0x2124, LARANJA = 0xDBAA, VERDE = 0x07E0, VERMELHO = 0xF800;
+const int LED_R = 4, LED_G = 16, LED_B = 17;  // acendem em nivel baixo
+const int OK_Y = 180;
+const int32_t OK_ATRASO_MS = 500;  // evita fechar um alerta que acabou de aparecer
 const char *ABAS[] = {"HOJE", "SEMANA", "PROJETOS"};
 
 Arduino_DataBus *bus = new Arduino_ESP32SPI(2 /* DC */, 15 /* CS */, 14 /* SCK */, 13 /* MOSI */, 12 /* MISO */, HSPI);
@@ -27,6 +31,13 @@ String dadosTexto, linha, hora = "--:--";
 bool temDados = false, conectado = false, descartar = false;
 uint32_t ultimoDado = 0;
 int aba = 0;
+
+struct Alerta {
+  int total = 0;
+  uint32_t n = 0;
+  String estado, projeto, detalhe, hora;
+} alerta;
+uint32_t alertaDesenhado = 0;
 
 String curto(uint64_t n) {
   if (n >= 1000000000ULL) return String(n / 1e9, 2) + "B";
@@ -50,7 +61,7 @@ void desenhaTopo() {
   gfx->fillRect(0, 0, LARGURA, TOPO, PAINEL);
   texto(8, 7, 2, LARANJA, "Claude Code");
   textoDireita(LARGURA - 24, 7, 2, TEXTO, hora);
-  gfx->fillCircle(LARGURA - 12, 14, 5, conectado ? 0x07E0 : 0xF800);
+  gfx->fillCircle(LARGURA - 12, 14, 5, conectado ? VERDE : VERMELHO);
 }
 
 void desenhaAbas() {
@@ -110,6 +121,29 @@ void desenhaProjetos() {
   if (!lista.size()) texto(8, 100, 2, CINZA, "Sem uso na semana");
 }
 
+void led(bool r, bool g, bool b) {
+  digitalWrite(LED_R, !r);
+  digitalWrite(LED_G, !g);
+  digitalWrite(LED_B, !b);
+}
+
+void desenhaAlerta() {
+  bool espera = alerta.estado == "espera", erro = alerta.estado == "erro";
+  uint16_t cor = espera ? LARANJA : erro ? VERMELHO : VERDE;
+  gfx->fillRect(0, TOPO, LARGURA, ALTURA - TOPO, FUNDO);
+  gfx->fillRect(0, TOPO, LARGURA, 40, cor);
+  texto(8, TOPO + 9, 3, FUNDO, espera ? "ESPERA VOCE" : erro ? "PAROU: ERRO" : "TERMINOU");
+  textoDireita(LARGURA - 8, TOPO + 13, 2, FUNDO, alerta.hora);
+  int porLinha = alerta.projeto.length() > 17 ? 17 : alerta.projeto.length();
+  texto(8, 80, 3, TEXTO, alerta.projeto.substring(0, porLinha));
+  texto(8, 108, 3, TEXTO, alerta.projeto.substring(porLinha));
+  texto(8, 144, 2, CINZA, alerta.detalhe.substring(0, 20));
+  if (alerta.total > 1) textoDireita(LARGURA - 8, 144, 2, cor, "+" + String(alerta.total - 1));
+  gfx->fillRect(8, OK_Y, LARGURA - 16, ALTURA - OK_Y - 8, PAINEL);
+  texto(LARGURA / 2 - 18, OK_Y + 14, 3, TEXTO, "OK");
+  alertaDesenhado = millis();
+}
+
 void desenhaCorpo() {
   gfx->fillRect(0, TOPO, LARGURA, ABAS_Y - TOPO, FUNDO);
   if (!temDados) {
@@ -129,11 +163,39 @@ void envia(JsonDocument &msg) {
   Serial.println();
 }
 
+void desenhaTela() {
+  if (alerta.total) {
+    desenhaAlerta();
+  } else {
+    desenhaAbas();
+    desenhaCorpo();
+  }
+}
+
 void trocaAba(int nova) {
   if (nova < 0 || nova > 2 || nova == aba) return;
   aba = nova;
-  desenhaAbas();
-  desenhaCorpo();
+  if (!alerta.total) desenhaTela();
+}
+
+void mostraAlerta(const Alerta &novo) {
+  bool igual = novo.total == alerta.total && novo.n == alerta.n;
+  alerta = novo;
+  bool espera = alerta.total && alerta.estado == "espera";
+  bool erro = alerta.total && alerta.estado == "erro";
+  led(espera || erro, alerta.total && !erro, false);  // amarelo, vermelho ou verde
+  if (!igual) desenhaTela();
+}
+
+void recebeAlertas(JsonDocument &doc) {
+  Alerta novo;
+  novo.total = doc["total"];
+  novo.n = doc["n"] | 0u;
+  novo.estado = doc["estado"] | "";
+  novo.projeto = doc["projeto"] | "";
+  novo.detalhe = doc["detalhe"] | "";
+  novo.hora = doc["hora"] | "";
+  mostraAlerta(novo);
 }
 
 void recebeUso(JsonDocument &doc) {
@@ -149,7 +211,7 @@ void recebeUso(JsonDocument &doc) {
   dadosTexto = novo;
   dados.set(doc["dados"]);
   temDados = true;
-  desenhaCorpo();
+  if (!alerta.total) desenhaCorpo();
 }
 
 // Confirma com o mesmo id. Linhas que nao sao mensagens validas sao ignoradas.
@@ -158,6 +220,7 @@ void recebe(const String &json) {
   if (deserializeJson(doc, json) || !doc["id"].is<uint32_t>()) return;
   String tipo = doc["tipo"] | "";
   if (tipo == "uso" && doc["dados"].is<JsonObject>()) recebeUso(doc);
+  else if (tipo == "alertas" && doc["total"].is<int>()) recebeAlertas(doc);
   else if (tipo == "aba" && doc["aba"].is<int>()) trocaAba(doc["aba"]);  // para testar sem tocar na tela
   else return;
   JsonDocument ok;
@@ -207,7 +270,15 @@ void leToque() {
   msg["y"] = y;
   msg["ms"] = inicio;
   envia(msg);
-  if (y >= ABAS_Y - 10) trocaAba(min(2, x / (LARGURA / 3)));
+  if (alerta.total) {
+    if (y < OK_Y - 10 || (int32_t)(inicio - alertaDesenhado) < OK_ATRASO_MS) return;
+    JsonDocument fechar;
+    fechar["tipo"] = "dispensar";
+    fechar["n"] = alerta.n;
+    envia(fechar);  // o daemon responde com o que mostrar em seguida
+  } else if (y >= ABAS_Y - 10) {
+    trocaAba(min(2, x / (LARGURA / 3)));
+  }
 }
 
 void setup() {
@@ -215,6 +286,8 @@ void setup() {
   Serial.begin(115200);
   pinMode(21, OUTPUT);  // luz de fundo
   digitalWrite(21, HIGH);
+  for (int pino : {LED_R, LED_G, LED_B}) pinMode(pino, OUTPUT);
+  led(false, false, false);
   gfx->begin();
   touchSPI.begin(25 /* CLK */, 39 /* MISO */, 32 /* MOSI */, 33 /* CS */);
   touch.begin(touchSPI);
@@ -235,5 +308,6 @@ void loop() {
   if (conectado && millis() - ultimoDado > SEM_DADOS_MS) {
     conectado = false;
     desenhaTopo();
+    mostraAlerta(Alerta());  // sem o daemon, os alertas podem estar velhos
   }
 }

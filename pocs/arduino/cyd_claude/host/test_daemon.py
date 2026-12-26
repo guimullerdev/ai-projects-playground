@@ -34,6 +34,17 @@ class PlacaFalsa:
                 self.resto += os.read(self.fd, 4096)
         return None
 
+    def ler_tipo(self, tipo, limite=3.0):
+        """Confirma as mensagens, como a placa faz, ate chegar uma do tipo pedido."""
+        fim = time.monotonic() + limite
+        while time.monotonic() < fim:
+            msg = self.ler(0.2)
+            if msg:
+                self.enviar({"tipo": "ok", "id": msg["id"]})
+                if msg["tipo"] == tipo:
+                    return msg
+        raise AssertionError("nenhuma mensagem %r" % tipo)
+
     def enviar(self, *mensagens):
         for m in mensagens:
             os.write(self.fd, m if isinstance(m, bytes) else json.dumps(m).encode() + b"\r\n")
@@ -92,9 +103,8 @@ class TesteDaemon(unittest.TestCase):
 
     def test_envia_uso_e_recebe_confirmacao(self):
         self.iniciar()
-        msg = self.placa.ler()
+        msg = self.placa.ler_tipo("uso")
         self.assertEqual((msg["tipo"], msg["hora"], msg["dados"]), ("uso", "10:00", USO["dados"]))
-        self.placa.enviar({"tipo": "ok", "id": msg["id"]})
         self.esperar("placa conectada")
 
     def test_ok_de_outro_id_nao_confirma(self):
@@ -116,15 +126,16 @@ class TesteDaemon(unittest.TestCase):
         self.iniciar(intervalo=0.005)
         for n in range(50):
             self.placa.enviar({"tipo": "toque", "x": n, "y": 0, "ms": n})
-            self.assertEqual(self.placa.ler()["tipo"], "uso")
+            self.placa.ler_tipo("uso")
         self.esperar("toque x=49")
         self.assertEqual(sum("toque" in r for r in self.registro), 50)
 
     def test_reenvia_quando_a_placa_reinicia(self):
         self.iniciar()
-        primeiro = self.placa.ler()
+        primeiro = self.placa.ler_tipo("uso")
         self.placa.enviar(b"ets Jul 29 2019\r\n\r\n", {"tipo": "pronto"})
-        self.assertGreater(self.placa.ler()["id"], primeiro["id"])
+        self.assertGreater(self.placa.ler_tipo("alertas")["id"], primeiro["id"])
+        self.placa.ler_tipo("uso")
 
     def test_reconecta_em_outra_porta(self):
         self.iniciar()
@@ -132,7 +143,7 @@ class TesteDaemon(unittest.TestCase):
         antiga, self.placa = self.placa, PlacaFalsa()
         self.porta = self.placa.porta
         antiga.fechar()
-        self.assertEqual(self.placa.ler()["tipo"], "uso")
+        self.placa.ler_tipo("uso")
         self.esperar("aguardando placa")
 
     def test_placa_muda_e_reiniciada_no_maximo_tres_vezes(self):

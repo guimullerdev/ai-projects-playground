@@ -59,7 +59,7 @@
   - Uma sessão real no app desktop que termina aparece na placa em até 2 s. Uma que pede permissão também, e o alerta some quando ela é respondida.
   - Com o daemon desligado, 20 execuções do gancho ficam abaixo de 150 ms cada, sem saída.
 - **Risk:** instalar altera `~/.claude/settings.json`. Mostrar o `--dry-run` e só aplicar com o OK do usuário.
-- [ ] done
+- [x] done
 
 ## Phase 4 — Aprovar ou negar pelo toque
 

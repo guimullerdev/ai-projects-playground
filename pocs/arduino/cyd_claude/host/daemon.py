@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unico dono da serial do CYD: envia o uso do Claude Code e recebe os toques.
+"""Unico dono da serial do CYD: envia o uso e os alertas do Claude Code e recebe os toques.
 
 Uso: python3 daemon.py [--porta /dev/cu.usbserial-110] [--intervalo 15]
 """
@@ -11,6 +11,7 @@ import os
 import queue
 import select
 import signal
+import socket
 import struct
 import sys
 import termios
@@ -19,11 +20,14 @@ import time
 from datetime import datetime
 
 import medidor
+from alertas import Alertas
 
 PASTA = os.path.expanduser("~/Library/Application Support/cyd-claude")
 LINHA_MAX = 2048
 ESPERA_OK = 3.0
 RECONECTAR = 2.0
+ESPERA_GANCHO = 1.0
+GANCHO_MAX = 16384
 MAX_REINICIOS = 3  # por conexao, para nao insistir com um aparelho que nao e a placa
 
 
@@ -69,6 +73,25 @@ def travar(caminho):
     return arquivo
 
 
+def escutar(caminho):
+    """Socket por onde os ganchos avisam o daemon; so o dono da conta pode usar.
+
+    Chamar com a trava em maos: um socket antigo no caminho e apagado.
+    """
+    os.chmod(os.path.dirname(caminho), 0o700)
+    if os.path.exists(caminho):
+        os.unlink(caminho)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    mascara = os.umask(0o177)
+    try:
+        s.bind(caminho)
+    finally:
+        os.umask(mascara)
+    s.listen(16)
+    s.setblocking(False)
+    return s
+
+
 class Linhas:
     """Junta pedacos da serial em mensagens e ignora o que nao for uma mensagem."""
 
@@ -99,10 +122,13 @@ def registrar(texto):
 
 class Daemon:
     def __init__(self, coletar, achar=achar_porta, intervalo=15.0, registrar=registrar,
-                 reiniciar=reiniciar):
+                 reiniciar=reiniciar, escuta=None):
         self.coletar, self.achar = coletar, achar
         self.intervalo, self.registrar = intervalo, registrar
         self.reiniciar = reiniciar
+        self.escuta = escuta
+        self.clientes = {}  # conexao do gancho -> (bytes recebidos, prazo)
+        self.alertas = Alertas()
         self.falhas = 0  # envios seguidos sem confirmacao nesta conexao
         self.parado = threading.Event()
         self.coletas = queue.Queue()
@@ -112,7 +138,8 @@ class Daemon:
         self.fd = self.porta = self.uso = self.estado = None
         self.linhas, self.saida = Linhas(), b""
         self.proximo_id = 0
-        self.esperando = None  # (id, prazo) da ultima mensagem sem confirmacao
+        self.pendentes = set()  # o que a placa ainda precisa receber: "alertas" e "uso"
+        self.esperando = None  # (id, prazo, tipo) da ultima mensagem sem confirmacao
         self.reconectar_em = 0.0
 
     # A leitura dos registros roda em outra thread, para nao atrasar os toques.
@@ -146,6 +173,8 @@ class Daemon:
             if self.fd is not None:
                 os.close(self.fd)
                 self.fd = None
+            for conexao in self.clientes:
+                conexao.close()
 
     def _mudar_estado(self, novo):
         if novo != self.estado:
@@ -156,16 +185,18 @@ class Daemon:
         if self.fd is None and time.monotonic() >= self.reconectar_em:
             self._conectar()
         serial = [] if self.fd is None else [self.fd]
+        ganchos = [self.escuta] + list(self.clientes) if self.escuta else []
         espera = 0.5
         if self.esperando:
             espera = min(espera, max(0.0, self.esperando[1] - time.monotonic()))
-        prontos, livres, _ = select.select([self.acorda_r] + serial, serial if self.saida else [], [], espera)
+        prontos, livres, _ = select.select([self.acorda_r] + serial + ganchos,
+                                           serial if self.saida else [], [], espera)
+        self._ler_ganchos(prontos)
         if self.acorda_r in prontos:
             os.read(self.acorda_r, 1024)
             while not self.coletas.empty():
                 self.uso = self.coletas.get()
-            if not self.saida:
-                self._enviar_uso()
+            self._agendar("uso")
         if self.fd is None:
             return
         try:
@@ -187,21 +218,61 @@ class Daemon:
         if self.esperando and time.monotonic() > self.esperando[1]:
             self._sem_resposta()
 
+    def _ler_ganchos(self, prontos):
+        agora = time.monotonic()
+        if self.escuta in prontos:
+            try:
+                conexao, _ = self.escuta.accept()
+                conexao.setblocking(False)
+                self.clientes[conexao] = (b"", agora + ESPERA_GANCHO)
+            except OSError:
+                pass  # o gancho desistiu antes de ser atendido
+        for conexao, (dados, prazo) in list(self.clientes.items()):
+            if conexao in prontos:
+                try:
+                    pedaco = conexao.recv(4096)
+                except OSError:
+                    pedaco = b""
+                dados += pedaco
+                self.clientes[conexao] = (dados, prazo)
+                if pedaco and b"\n" not in dados and len(dados) <= GANCHO_MAX:
+                    continue
+                self._evento(dados.partition(b"\n")[0])
+            elif agora < prazo:
+                continue
+            conexao.close()
+            del self.clientes[conexao]
+
+    def _evento(self, linha):
+        try:
+            msg = json.loads(linha.decode("utf-8"))
+        except ValueError:
+            return
+        if isinstance(msg, dict) and self.alertas.evento(msg):
+            self._mostrar_alerta()
+
+    def _mostrar_alerta(self):
+        a = self.alertas.mensagem()
+        self.registrar("alertas: %d%s" % (a["total"], " (%s, %s)" % (a["estado"], a["projeto"]) if a["total"] else ""))
+        self._agendar("alertas")
+
     def _sem_resposta(self):
         """Tenta de novo; a cada segunda falha seguida, reinicia a placa."""
         self.falhas += 1
         self._mudar_estado("placa nao respondeu")
+        self.pendentes.add(self.esperando[2])
         if self.falhas % 2 or self.falhas > 2 * MAX_REINICIOS:
-            self._enviar_uso()
+            self.esperando, self.saida = None, b""
+            self._enviar()
             return
         self.esperando, self.saida = None, b""
         self.registrar("reiniciando a placa")
         try:
-            self.reiniciar(self.fd)  # ela responde com "pronto", que reenvia o uso
+            self.reiniciar(self.fd)  # ela responde com "pronto", que reenvia tudo
         except OSError as erro:
             self._desconectar(erro)
             return
-        self.esperando = (None, time.monotonic() + ESPERA_OK)
+        self.esperando = (None, time.monotonic() + ESPERA_OK, "uso")
 
     def _conectar(self):
         self.reconectar_em = time.monotonic() + RECONECTAR
@@ -215,7 +286,7 @@ class Daemon:
             self._mudar_estado("aguardando placa: %s" % erro)
             return
         self.linhas, self.falhas = Linhas(), 0
-        self._enviar_uso()
+        self._enviar_tudo()
 
     def _desconectar(self, erro):
         os.close(self.fd)
@@ -223,14 +294,31 @@ class Daemon:
         self.reconectar_em = time.monotonic() + RECONECTAR
         self._mudar_estado("aguardando placa: %s" % erro)
 
-    def _enviar_uso(self):
-        if self.fd is None or self.uso is None:
+    def _agendar(self, tipo):
+        self.pendentes.add(tipo)
+        self._enviar()
+
+    def _enviar_tudo(self):
+        self.esperando, self.saida = None, b""
+        self.pendentes = {"alertas", "uso"}
+        self._enviar()
+
+    def _enviar(self):
+        """Envia um item pendente por vez, com o conteudo atual; alertas primeiro."""
+        if self.fd is None or self.esperando:
             return
+        if "alertas" in self.pendentes:
+            tipo, corpo = "alertas", self.alertas.mensagem()
+        elif "uso" in self.pendentes and self.uso is not None:
+            tipo, corpo = "uso", self.uso
+        else:
+            return
+        self.pendentes.discard(tipo)
         self.proximo_id += 1
-        msg = dict(self.uso, tipo="uso", id=self.proximo_id)
         # O \n inicial encerra qualquer linha que tenha ficado pela metade na placa.
-        self.saida = b"\n" + json.dumps(msg, separators=(",", ":")).encode("ascii") + b"\n"
-        self.esperando = (self.proximo_id, time.monotonic() + ESPERA_OK)
+        self.saida = b"\n" + json.dumps(dict(corpo, tipo=tipo, id=self.proximo_id),
+                                        separators=(",", ":")).encode("ascii") + b"\n"
+        self.esperando = (self.proximo_id, time.monotonic() + ESPERA_OK, tipo)
 
     def _tratar(self, msg):
         tipo = msg["tipo"]
@@ -238,11 +326,15 @@ class Daemon:
             if self.esperando and msg.get("id") == self.esperando[0]:
                 self.esperando, self.falhas = None, 0
                 self._mudar_estado("placa conectada")
+                self._enviar()
         elif tipo == "pronto":
             self.registrar("placa iniciou")
-            self._enviar_uso()
+            self._enviar_tudo()
         elif tipo == "toque":
             self.registrar("toque x=%s y=%s ms=%s" % (msg.get("x"), msg.get("y"), msg.get("ms")))
+        elif tipo == "dispensar":
+            if self.alertas.dispensar(msg.get("n")):
+                self._mostrar_alerta()
 
 
 def main():
@@ -253,12 +345,18 @@ def main():
     trava = travar(os.path.join(PASTA, "daemon.lock"))
     if trava is None:
         sys.exit("Ja existe um daemon rodando.")
+    caminho = os.path.join(PASTA, "daemon.sock")
+    escuta = escutar(caminho)
     leitor = medidor.Leitor()
     daemon = Daemon(lambda: medidor.coletar(leitor), intervalo=args.intervalo,
-                    achar=(lambda: args.porta) if args.porta else achar_porta)
+                    achar=(lambda: args.porta) if args.porta else achar_porta, escuta=escuta)
     for sinal in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sinal, lambda *_: daemon.parar())
-    daemon.rodar()
+    try:
+        daemon.rodar()
+    finally:
+        escuta.close()
+        os.unlink(caminho)
 
 
 if __name__ == "__main__":
