@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""Soma o uso do Claude Code (registros locais) e envia os totais ao CYD pelo USB.
+"""Soma o uso do Claude Code a partir dos registros locais.
 
-So numeros e nomes de projeto saem do Mac; nenhuma credencial e lida.
-Uso: python3 medidor.py [--porta /dev/cu.usbserial-110] [--intervalo 15] [--json]
+So le numeros e nomes de projeto; nenhuma credencial e lida.
+Quem envia os dados para a placa e o daemon.py.
+Uso: python3 medidor.py --json
 """
 import argparse
 import glob
 import json
 import os
-import select
-import sys
-import termios
-import time
 import unicodedata
 from datetime import datetime, timedelta
 
@@ -124,79 +121,18 @@ def resumir(registros, hoje):
     }
 
 
-def achar_porta():
-    portas = sorted(glob.glob("/dev/cu.usbserial-*") + glob.glob("/dev/cu.wchusbserial*"))
-    return portas[0] if portas else None
-
-
-def abrir(porta):
-    fd = os.open(porta, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    a = termios.tcgetattr(fd)
-    a[0] = a[1] = a[3] = 0
-    a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-    a[4] = a[5] = termios.B115200
-    termios.tcsetattr(fd, termios.TCSANOW, a)
-    return fd
-
-
-def enviar(fd, dados, espera=3.0):
-    """Envia uma linha JSON e retorna True quando a placa confirma com OK."""
-    termios.tcflush(fd, termios.TCIFLUSH)
-    pendente = (json.dumps(dados, separators=(",", ":")) + "\n").encode("ascii")
-    fim = time.monotonic() + espera
-    while pendente and time.monotonic() < fim:
-        if select.select([], [fd], [], 0.2)[1]:
-            pendente = pendente[os.write(fd, pendente):]
-    resposta = b""
-    while time.monotonic() < fim:
-        if select.select([fd], [], [], 0.2)[0]:
-            lido = os.read(fd, 1024)
-            if not lido:
-                raise OSError("porta desconectada")
-            resposta += lido
-            if b"OK\r\n" in resposta:
-                return True
-    return False
+def coletar(leitor):
+    agora = datetime.now()
+    dados = resumir(leitor.registros(agora.date()), agora.date())
+    return {"hora": agora.strftime("%H:%M"), "dados": dados}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--porta", help="porta serial (padrao: detecta sozinho)")
-    ap.add_argument("--intervalo", type=float, default=15, help="segundos entre envios")
-    ap.add_argument("--json", action="store_true", help="so mostra os dados, sem usar a placa")
-    args = ap.parse_args()
-    leitor = Leitor()
-
-    def coletar():
-        agora = datetime.now()
-        dados = resumir(leitor.registros(agora.date()), agora.date())
-        return {"hora": agora.strftime("%H:%M"), "dados": dados}
-
-    if args.json:
-        print(json.dumps(coletar(), indent=2))
-        return
-    fd, estado = None, None
-    while True:
-        try:
-            if fd is None:
-                porta = args.porta or achar_porta()
-                if not porta:
-                    raise OSError("nenhuma placa encontrada")
-                fd = abrir(porta)
-            novo = "enviando" if enviar(fd, coletar()) else "placa nao respondeu"
-        except (OSError, termios.error) as erro:
-            if fd is not None:
-                os.close(fd)
-                fd = None
-            novo = "aguardando placa: %s" % erro
-        if novo != estado:
-            print(datetime.now().strftime("%H:%M:%S"), novo, flush=True)
-            estado = novo
-        time.sleep(args.intervalo)
+    ap.add_argument("--json", action="store_true", required=True, help="mostra os dados, sem usar a placa")
+    ap.parse_args()
+    print(json.dumps(coletar(Leitor()), indent=2))
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        sys.exit(0)
+    main()

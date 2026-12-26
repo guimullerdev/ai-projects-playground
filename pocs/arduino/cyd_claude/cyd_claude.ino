@@ -1,5 +1,5 @@
-// Medidor de uso do Claude Code no ESP32-2432S028 (CYD).
-// Recebe uma linha JSON por USB (host/medidor.py) e mostra tres telas, trocadas pelo toque.
+// Painel do Claude Code no ESP32-2432S028 (CYD): mostra o uso em tres telas, trocadas pelo toque.
+// Conversa por USB com host/daemon.py, uma mensagem JSON por linha (protocolo no README).
 // Bibliotecas: Arduino_GFX_Library, XPT2046_Touchscreen e ArduinoJson.
 // Placa na IDE: ESP32 Dev Module, Upload Speed 115200.
 #include <Arduino_GFX_Library.h>
@@ -9,8 +9,9 @@
 
 const int LARGURA = 320, ALTURA = 240;
 const int TOPO = 28, ABAS_Y = 200;
-const int RAW_X_MIN = 200, RAW_X_MAX = 3700;
+const int RAW_X_MIN = 200, RAW_X_MAX = 3700, RAW_Y_MIN = 240, RAW_Y_MAX = 3800;
 const uint32_t SEM_DADOS_MS = 60000;
+const uint32_t ESTAVEL_MS = 15, SOLTO_MS = 60;  // filtram o ruido do toque
 const size_t LINHA_MAX = 2048;
 
 const uint16_t FUNDO = 0x0000, TEXTO = 0xFFFF, CINZA = 0x9CD3, PAINEL = 0x2124, LARANJA = 0xDBAA;
@@ -113,7 +114,7 @@ void desenhaCorpo() {
   gfx->fillRect(0, TOPO, LARGURA, ABAS_Y - TOPO, FUNDO);
   if (!temDados) {
     texto(8, 90, 2, TEXTO, "Aguardando o Mac...");
-    texto(8, 118, 1, CINZA, "Rode: python3 host/medidor.py");
+    texto(8, 118, 1, CINZA, "Rode: python3 host/daemon.py");
   } else if (aba == 0) {
     desenhaTotais(dados["hoje"]);
   } else if (aba == 1) {
@@ -123,38 +124,46 @@ void desenhaCorpo() {
   }
 }
 
+void envia(JsonDocument &msg) {
+  serializeJson(msg, Serial);
+  Serial.println();
+}
+
 void trocaAba(int nova) {
   if (nova < 0 || nova > 2 || nova == aba) return;
   aba = nova;
   desenhaAbas();
   desenhaCorpo();
-  Serial.printf("ABA %d\n", aba);
 }
 
+void recebeUso(JsonDocument &doc) {
+  String novaHora = doc["hora"] | "--:--";
+  bool mudouTopo = !conectado || novaHora != hora;
+  hora = novaHora;
+  conectado = true;
+  ultimoDado = millis();
+  if (mudouTopo) desenhaTopo();
+  String novo;
+  serializeJson(doc["dados"], novo);
+  if (novo == dadosTexto) return;  // so redesenha quando muda, para nao piscar
+  dadosTexto = novo;
+  dados.set(doc["dados"]);
+  temDados = true;
+  desenhaCorpo();
+}
+
+// Confirma com o mesmo id. Linhas que nao sao mensagens validas sao ignoradas.
 void recebe(const String &json) {
   JsonDocument doc;
-  if (deserializeJson(doc, json)) {
-    Serial.println("ERRO json");
-    return;
-  }
-  if (doc["aba"].is<int>()) trocaAba(doc["aba"]);  // permite testar sem tocar na tela
-  if (doc["dados"].is<JsonObject>()) {
-    String novaHora = doc["hora"] | "--:--";
-    bool mudouTopo = !conectado || novaHora != hora;
-    hora = novaHora;
-    conectado = true;
-    ultimoDado = millis();
-    if (mudouTopo) desenhaTopo();
-    String novo;
-    serializeJson(doc["dados"], novo);
-    if (novo != dadosTexto) {  // so redesenha quando muda, para nao piscar
-      dadosTexto = novo;
-      dados.set(doc["dados"]);
-      temDados = true;
-      desenhaCorpo();
-    }
-  }
-  Serial.println("OK");
+  if (deserializeJson(doc, json) || !doc["id"].is<uint32_t>()) return;
+  String tipo = doc["tipo"] | "";
+  if (tipo == "uso" && doc["dados"].is<JsonObject>()) recebeUso(doc);
+  else if (tipo == "aba" && doc["aba"].is<int>()) trocaAba(doc["aba"]);  // para testar sem tocar na tela
+  else return;
+  JsonDocument ok;
+  ok["tipo"] = "ok";
+  ok["id"] = doc["id"];
+  envia(ok);
 }
 
 void leSerial() {
@@ -172,14 +181,32 @@ void leSerial() {
   }
 }
 
+// Um toque gera uma mensagem, mesmo que o dedo continue na tela.
 void leToque() {
-  static uint32_t ultimo = 0;
-  if (millis() - ultimo < 250 || !touch.tirqTouched() || !touch.touched()) return;
-  ultimo = millis();
+  static bool encostado = false, enviado = false;
+  static uint32_t inicio = 0, ultimoContato = 0;
+  uint32_t agora = millis();
+  if (!touch.tirqTouched() || !touch.touched()) {
+    if (encostado && agora - ultimoContato > SOLTO_MS) encostado = false;
+    return;
+  }
+  ultimoContato = agora;
+  if (!encostado) {
+    encostado = true;
+    enviado = false;
+    inicio = agora;
+  }
+  if (enviado || agora - inicio < ESTAVEL_MS) return;
+  enviado = true;
   TS_Point p = touch.getPoint();
   int x = constrain(map(p.x, RAW_X_MIN, RAW_X_MAX, 0, LARGURA), 0, LARGURA - 1);
-  int y = constrain(map(p.y, 240, 3800, 0, ALTURA), 0, ALTURA - 1);
-  Serial.printf("TOQUE x=%d y=%d\n", x, y);
+  int y = constrain(map(p.y, RAW_Y_MIN, RAW_Y_MAX, 0, ALTURA), 0, ALTURA - 1);
+  JsonDocument msg;
+  msg["tipo"] = "toque";
+  msg["x"] = x;
+  msg["y"] = y;
+  msg["ms"] = inicio;
+  envia(msg);
   if (y >= ABAS_Y - 10) trocaAba(min(2, x / (LARGURA / 3)));
 }
 
@@ -188,7 +215,7 @@ void setup() {
   Serial.begin(115200);
   pinMode(21, OUTPUT);  // luz de fundo
   digitalWrite(21, HIGH);
-  if (!gfx->begin()) Serial.println("Falha ao iniciar a tela");
+  gfx->begin();
   touchSPI.begin(25 /* CLK */, 39 /* MISO */, 32 /* MOSI */, 33 /* CS */);
   touch.begin(touchSPI);
   touch.setRotation(1);
@@ -196,7 +223,10 @@ void setup() {
   desenhaTopo();
   desenhaAbas();
   desenhaCorpo();
-  Serial.println("PRONTO");
+  JsonDocument msg;
+  msg["tipo"] = "pronto";
+  Serial.println();  // separa do texto de inicializacao do ESP32
+  envia(msg);
 }
 
 void loop() {
