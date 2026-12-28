@@ -116,6 +116,27 @@ em mãos pode extraí-la. `python3 host/configurar_wifi.py --esquecer` apaga tud
 O aviso some quando você responde, manda outra mensagem na sessão ou toca em **OK**. "+N" indica outras
 sessões com aviso. Sem o daemon, os avisos somem após 60 s.
 
+## Avisos do Mac
+
+A placa avisa sobre a bateria, o disco e o processador do Mac, pelo cabo ou por Wi-Fi, em qualquer app. O Mac é
+lido a cada 60 s.
+
+| Aviso | Quando | Volta a valer |
+|---|---|---|
+| Bateria fraca | fora da tomada, 20% ou menos | na tomada ou acima de 25% |
+| Bateria no fim (vermelho) | fora da tomada, 10% ou menos | na tomada ou acima de 25% |
+| Disco quase cheio | 90% ou mais em uso | abaixo de 88% |
+| Processador no limite | carga média de 5 min igual ou maior que o número de núcleos | abaixo de 70% dos núcleos, e 30 min depois do anterior |
+
+- Cada ocorrência gera um aviso. Ele some sozinho quando a situação melhora.
+- Vários avisos entram em fila, um por vez.
+- Se o daemon reiniciar com a situação ainda ruim, o aviso aparece de novo.
+- A janela tem título amarelo (atenção) ou vermelho (bateria em 10% ou menos), com os botões OK e ABRIR. ABRIR
+  abre o app Mac. Sem o app Mac instalado, só OK.
+- Ordem: pedidos, avisos do Claude e, por último, avisos do Mac. Os do Mac aparecem também dentro do Claude, menos
+  quando um aviso ou pedido dele ocupa a tela inteira, ou na aba APROVAR com pedidos na lista.
+- Os limites ficam em `host/vigias.py`.
+
 ## Pedidos de permissão
 
 Os pedidos ficam em uma lista na aba **APROVAR**, sem cobrir a tela. Quando há algum, a aba fica amarela com
@@ -166,11 +187,13 @@ Linhas inválidas são ignoradas. Por Wi-Fi, `permissao`, `decisao`, `abrir`, `f
 | Mac → placa | `{"tipo":"pedidos","id":4,"total":1,"itens":[{"r":"ab12","pasta":"~/x","linhas":["Bash","command: ls"],"aprovar":true}]}` | Lista de pedidos, com até 3 itens |
 | Mac → placa | `{"tipo":"permissao","id":5,"r":"ab12","pasta":"~/x","linhas":["Bash","command: ls"],"tam":2,"aprovar":true,"total":1}` | Um pedido na tela inteira |
 | Mac → placa | `{"tipo":"atividade","id":6,"trabalhando":2}` | Quando muda o número de sessões trabalhando |
+| Mac → placa | `{"tipo":"aviso","id":6,"n":3,"titulo":"Bateria fraca","texto":"18%, fora da tomada","nivel":"atencao","app":"mac"}` | Aviso do Mac (`nivel` é `atencao` ou `erro`; `n` 0 limpa) |
 | Mac → placa | `{"tipo":"aba","id":2,"aba":0}` | Troca de tela sem toque, para testes |
 | Placa → Mac | `{"tipo":"ok","id":1}` | Confirma a mensagem com esse `id`; se recusou, traz o motivo em `erro` |
 | Placa → Mac | `{"tipo":"pronto","ram_livre":1,"ram_total":1,"psram":0,"flash":1}` | A placa iniciou |
 | Placa → Mac | `{"tipo":"toque","x":10,"y":20,"ms":1234}` | Uma vez por toque |
 | Placa → Mac | `{"tipo":"dispensar","n":7}` | Toque em OK no aviso `n` |
+| Placa → Mac | `{"tipo":"dispensar_aviso","n":3}` | Toque em OK no aviso do Mac `n` |
 | Placa → Mac | `{"tipo":"decisao","r":"ab12","d":"allow"}` | Resposta ao pedido `r`: `allow` ou `deny` |
 | Placa → Mac | `{"tipo":"abrir","r":"ab12"}` ou `{"tipo":"fechar"}` | Abre o pedido na tela inteira ou volta para a lista |
 | Mac → placa | `{"tipo":"wifi","id":1,"ssid":"...","senha":"...","host":"...","ip":"...","porta":47800,"chave":"...","cert":"..."}` | Só pelo USB, ao configurar (`ssid` vazio apaga) |

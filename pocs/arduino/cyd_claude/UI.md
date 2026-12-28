@@ -18,8 +18,8 @@ apps integrados e para os instalados.
 Início ──toca no ícone──▶ App ──canto de baixo──▶ Sistema ──INÍCIO──▶ Início
                            ▲                         │
                            └────────VOLTAR───────────┘
-Qualquer app ──chega um aviso──▶ Notificação ──ABRIR──▶ Claude
-                                      └──DEPOIS──▶ continua onde estava
+Qualquer app ──chega um aviso──▶ Notificação ──ABRIR──▶ Claude, ou app Mac se o aviso for do Mac
+                                      └──DEPOIS ou OK──▶ continua onde estava
 ```
 
 Ao ligar, a placa volta ao último app aberto.
@@ -55,9 +55,17 @@ Início, Sistema e a notificação usam a tela inteira.
 | Sessão esperando, sem como aprovar na placa | Responda no Mac | Amarelo | DEPOIS | ABRIR |
 | Sessão terminou | Terminou | Verde | OK | ABRIR |
 | Erro da API | Parou: erro | Vermelho | OK | ABRIR |
+| Aviso do Mac (atenção) | Nome do aviso, como `Bateria fraca` | Amarelo | OK | ABRIR (app Mac) |
+| Aviso do Mac (erro) | Nome do aviso, como `Bateria no fim` | Vermelho | OK | ABRIR (app Mac) |
 
 - **DEPOIS** só esconde: não aprova, não nega, e o mesmo pedido não volta a aparecer.
-- Dentro do Claude não há janela: a própria tela dele mostra o aviso.
+- Dentro do Claude, os avisos do Claude não abrem janela: a própria tela dele mostra o aviso. Os avisos do Mac
+  abrem janela também dentro do Claude, menos quando um aviso ou pedido dele ocupa a tela inteira, ou quando a aba
+  APROVAR tem pedidos na lista.
+- Ordem, quando vários aparecem: pedidos, avisos do Claude e, por último, avisos do Mac. Os avisos do Mac entram
+  em fila, um por vez.
+- Sem o app Mac instalado, o aviso do Mac tem só OK.
+- A luz da tela pisca 3 vezes quando qualquer janela abre, porque o LED fica atrás da placa.
 
 ### Painel de app instalado
 - No menu lateral, setas para a tela anterior e a próxima, e a posição (`1/3`) no meio.
@@ -111,11 +119,12 @@ Paleta do Tailwind CSS v3, com tons escuros o bastante para ler sobre branco.
 | Cor | Significado |
 |---|---|
 | Amarelo | Há um pedido ou uma sessão esperando você |
+| Vermelho | Uma sessão parou por erro do Claude |
+| Amarelo | Há um aviso do Mac |
 | Verde | Uma sessão terminou |
-| Vermelho | Uma sessão parou por erro |
 | Apagado | Nada pendente |
 
-O LED vale em qualquer app e só apaga quando o aviso é resolvido, não quando você toca em DEPOIS.
+Vale a primeira linha que se aplica, de cima para baixo. O LED vale em qualquer app e só apaga quando o aviso é resolvido, não quando você toca em DEPOIS.
 
 ## Antes de publicar uma tela
 
