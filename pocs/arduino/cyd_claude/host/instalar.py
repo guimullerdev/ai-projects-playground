@@ -31,6 +31,9 @@ EVENTOS = {
 }
 
 
+LIMITES = {"PermissionRequest": 24 * 3600 + 10}  # espera a resposta da placa; os outros so avisam
+
+
 class ConfigInvalida(Exception):
     pass
 
@@ -81,7 +84,7 @@ def com_ganchos(config, pasta):
     comando = '/usr/bin/python3 -I -S "%s"' % os.path.join(pasta, "gancho.py")
     for evento, filtro in EVENTOS.items():
         grupo = {"matcher": filtro} if filtro else {}
-        grupo["hooks"] = [{"type": "command", "command": comando, "timeout": 5}]
+        grupo["hooks"] = [{"type": "command", "command": comando, "timeout": LIMITES.get(evento, 5)}]
         nova.setdefault("hooks", {}).setdefault(evento, []).append(grupo)
     return nova
 

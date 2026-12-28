@@ -43,4 +43,6 @@ sem uma decisão explícita de permitir, nada executa.
 - **Tempo de espera:** 300 s para a resposta da placa, com `timeout` de 310 s no hook. Como a janela não
   trava, não há motivo para um limite curto. O daemon libera o gancho antes disso ao receber `PostToolUse`,
   `Stop` ou `UserPromptSubmit` da mesma sessão.
+- **Mudança em 2026-12-26:** com a lista de pedidos, a espera passou para 24 h (`timeout` de 86410 s no hook).
+  Falta confirmar na prática uma espera acima do padrão de 600 s.
 - **Testar na Fase 4:** recusar pelo Mac no app desktop e dois pedidos ao mesmo tempo na mesma sessão.

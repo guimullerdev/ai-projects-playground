@@ -81,6 +81,15 @@ class TesteAlertas(unittest.TestCase):
         self.assertFalse(self.a.dispensar(antigo))
         self.assertTrue(self.a.dispensar(self.a.mensagem()["n"]))
 
+    def test_dispensado_nao_volta_com_a_notification_do_mesmo_pedido(self):
+        self.a.evento(pedido("a"))
+        self.a.dispensar(self.a.mensagem()["n"])
+        self.assertFalse(self.a.evento(ev("Notification")))
+
+    def test_pausa_nao_apaga_pedido_de_um_agente(self):
+        self.a.evento(pedido("a"))
+        self.assertFalse(self.a.evento(ev("Stop", pausada=True)))
+
     def test_limite_de_sessoes_e_evento_invalido(self):
         for n in range(MAX_SESSOES + 5):
             self.a.evento(ev("Stop", "s%d" % n))
@@ -98,7 +107,8 @@ class TesteGancho(unittest.TestCase):
             with open(os.path.join(AQUI, "gancho.py")) as origem, open(destino, "w") as copia:
                 copia.write(origem.read())
         return subprocess.run([sys.executable, "-I", "-S", destino], input=entrada.encode(),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_ENTRYPOINT"})
 
     def test_comando_nao_sai_do_gancho(self):
         msg = gancho.montar(self.ENTRADA)

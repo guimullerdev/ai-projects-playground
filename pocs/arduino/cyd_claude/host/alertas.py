@@ -1,15 +1,18 @@
 """Decide quais alertas aparecem na placa a partir dos eventos das sessoes."""
+import time
 from datetime import datetime
 
 from medidor import ascii_puro, nome_projeto
 
 MAX_SESSOES = 20
+SILENCIO = 10.0  # a Notification do mesmo pedido chega uns 6 s depois dele
 
 
 class Alertas:
     def __init__(self):
         self.sessoes = {}  # sessao -> alerta
         self.numero = 0
+        self.silencio = {}  # sessao -> ate quando ignorar Notification
 
     def _novo(self, msg, estado, detalhe="", pedidos=()):
         self.numero += 1
@@ -30,22 +33,17 @@ class Alertas:
         atual = self.sessoes.get(sessao)
         esperando = atual is not None and atual["estado"] == "espera"
         if tipo == "PermissionRequest":
-            pedidos = (atual["pedidos"] if esperando else []) + [msg.get("pedido")]
+            pedidos = [p for p in (atual["pedidos"] if esperando else []) if p != msg.get("pedido")]
+            pedidos.append(msg.get("pedido"))
             self._novo(msg, "espera", str(msg.get("ferramenta") or ""), pedidos)
         elif tipo == "Notification":
-            if not esperando:  # pedidos sem PermissionRequest, como acesso a rede
+            if not esperando and time.monotonic() >= self.silencio.pop(sessao, 0):  # pedidos sem PermissionRequest, como acesso a rede
                 self._novo(msg, "espera")
         elif tipo in ("PostToolUse", "PostToolUseFailure"):
-            if esperando:
-                if msg.get("pedido") in atual["pedidos"]:
-                    atual["pedidos"].remove(msg["pedido"])
-                    if not atual["pedidos"]:
-                        del self.sessoes[sessao]
-                elif not atual["pedidos"]:
-                    del self.sessoes[sessao]
+            if esperando and (msg.get("pedido") in atual["pedidos"] or not atual["pedidos"]):
+                self.resolver(sessao, msg.get("pedido"))
         elif tipo == "Stop" and msg.get("pausada"):
-            if esperando:
-                del self.sessoes[sessao]
+            pass
         elif tipo == "Stop":
             self._novo(msg, "fim")
         elif tipo == "StopFailure":
@@ -54,11 +52,24 @@ class Alertas:
             self.sessoes.pop(sessao, None)
         return (self.numero, len(self.sessoes)) != antes
 
+    def resolver(self, sessao, pedido):
+        """O pedido foi respondido: o alerta some quando nao resta nenhum outro na sessao."""
+        atual = self.sessoes.get(sessao)
+        if atual is None or atual["estado"] != "espera":
+            return
+        atual["pedidos"] = [p for p in atual["pedidos"] if p != pedido]
+        if not atual["pedidos"]:
+            del self.sessoes[sessao]
+
+    def dispensar_sessao(self, sessao):
+        self.sessoes.pop(sessao, None)
+        self.silencio[sessao] = time.monotonic() + SILENCIO
+
     def dispensar(self, n):
         """Fecha o alerta n. Um toque atrasado nao fecha o alerta que entrou no lugar."""
         for sessao, alerta in self.sessoes.items():
             if alerta["n"] == n:
-                del self.sessoes[sessao]
+                self.dispensar_sessao(sessao)
                 return True
         return False
 
