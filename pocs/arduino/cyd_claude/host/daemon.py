@@ -27,9 +27,11 @@ from datetime import datetime
 import apps
 import medidor
 import rede
+import vigias
 from alertas import Alertas
 from atividade import Atividade
 from permissao import Permissoes
+from vigias import Vigias
 
 PASTA = os.path.expanduser("~/Library/Application Support/cyd-claude")
 LINHA_MAX = 2048
@@ -45,7 +47,7 @@ PASTA_APPS = os.path.join(PASTA, "apps")
 APP_FECHADO = 45.0  # a placa avisa a cada 15 s qual app esta aberto
 BLOCO = 1344  # bytes de firmware por mensagem; em base64 cabem em LINHA_MAX
 PRAZO_TOQUE, PRAZO_BLOCO, PRAZO_REINICIO = 130.0, 90.0, 240.0
-POR_REDE = ("toque", "dispensar", "aberto", "acao", "ota", "estado")  # o que a placa pode mandar por Wi-Fi
+POR_REDE = ("toque", "dispensar", "dispensar_aviso", "aberto", "acao", "ota", "estado")  # o que a placa pode mandar por Wi-Fi
 
 
 def achar_porta():
@@ -139,7 +141,8 @@ def registrar(texto):
 
 class Daemon:
     def __init__(self, coletar, achar=achar_porta, intervalo=15.0, registrar=registrar,
-                 reiniciar=reiniciar, escuta=None, pasta_apps=PASTA_APPS):
+                 reiniciar=reiniciar, escuta=None, pasta_apps=PASTA_APPS,
+                 ler_mac=None, intervalo_mac=60.0):
         self.coletar, self.achar = coletar, achar
         self.intervalo, self.registrar = intervalo, registrar
         self.reiniciar = reiniciar
@@ -152,6 +155,9 @@ class Daemon:
         self.falhas = 0  # envios seguidos sem confirmacao nesta conexao
         self.parado = threading.Event()
         self.coletas = queue.Queue()
+        self.ler_mac, self.intervalo_mac = ler_mac, intervalo_mac
+        self.leituras = queue.Queue()
+        self.vigias = Vigias()
         self.acorda_r, self.acorda_w = os.pipe()
         for fd in (self.acorda_r, self.acorda_w):
             os.set_blocking(fd, False)
@@ -161,7 +167,7 @@ class Daemon:
         self.ignorada = None  # porta USB que nao respondeu, ate ser desconectada
         self.linhas, self.saida = Linhas(), b""
         self.proximo_id = 0
-        self.pendentes = set()  # o que a placa ainda precisa receber: "alertas", "pedidos", "atividade" e "uso"
+        self.pendentes = set()  # o que a placa ainda precisa receber: "alertas", "pedidos", "aviso", "atividade" e "uso"
         self.esperando = None  # (id, prazo, tipo) da ultima mensagem sem confirmacao
         self.reconectar_em = 0.0
         self.pasta_apps = pasta_apps
@@ -182,6 +188,22 @@ class Daemon:
                 self.registrar("erro ao somar o uso: %r" % erro)
             self.parado.wait(self.intervalo)
 
+    # O pmset pode demorar: tambem em outra thread. A decisao fica na principal.
+    def _leitor_mac(self):
+        while not self.parado.is_set():
+            try:
+                self.leituras.put(self.ler_mac())
+                self._acordar()
+            except Exception as erro:
+                self.registrar("erro ao ler o Mac: %r" % erro)
+            self.parado.wait(self.intervalo_mac)
+
+    def _avisar(self):
+        aviso = self.vigias.mensagem()
+        resumo = "%s (%s)" % (aviso["titulo"], aviso["texto"]) if aviso["n"] else "nenhum"
+        self.registrar("aviso do Mac: " + resumo)
+        self._agendar("aviso")
+
     def _acordar(self):
         try:
             os.write(self.acorda_w, b"x")
@@ -200,6 +222,8 @@ class Daemon:
     def rodar(self):
         coletor = threading.Thread(target=self._coletor, daemon=True)
         coletor.start()
+        if self.ler_mac:
+            threading.Thread(target=self._leitor_mac, daemon=True).start()
         try:
             while not self.parado.is_set():
                 self._passo()
@@ -241,6 +265,12 @@ class Daemon:
             while not self.coletas.empty():
                 self.uso = self.coletas.get()
                 self._agendar("uso")
+            while not self.leituras.empty():
+                try:
+                    if self.vigias.atualizar(self.leituras.get()):
+                        self._avisar()
+                except Exception as erro:  # uma leitura estranha nao pode derrubar o daemon
+                    self.registrar("erro ao vigiar o Mac: %r" % erro)
             while not self.chegadas.empty():
                 self._entrar_rede(self.chegadas.get())
         if self.fd is None:
@@ -587,7 +617,7 @@ class Daemon:
 
     def _enviar_tudo(self):
         self.esperando, self.saida = None, b""
-        self.pendentes = {"alertas", "pedidos", "atividade", "uso"}
+        self.pendentes = {"alertas", "pedidos", "aviso", "atividade", "uso"}
         self.app_proximo = 0.0
         self._enviar()
 
@@ -599,6 +629,8 @@ class Daemon:
             tipo, corpo = "pedidos", self.permissoes.mensagem(os.path.expanduser("~"))
         elif "alertas" in self.pendentes:
             tipo, corpo = "alertas", dict(self.alertas.mensagem(), tipo="alertas")
+        elif "aviso" in self.pendentes:
+            tipo, corpo = "aviso", dict(self.vigias.mensagem(), tipo="aviso")
         elif "atividade" in self.pendentes:
             tipo, corpo = "atividade", {"tipo": "atividade", "trabalhando": self.trabalhando}
         elif "uso" in self.pendentes and self.uso is not None:
@@ -644,6 +676,10 @@ class Daemon:
         elif tipo == "dispensar":
             if self.alertas.dispensar(msg.get("n")):
                 self._mostrar_tela()
+        elif tipo == "dispensar_aviso":
+            n = msg.get("n")
+            if type(n) is int and self.vigias.dispensar(n):  # True nao vale como 1
+                self._avisar()
         elif tipo == "aberto":
             app = msg.get("app")
             app = app if apps.id_valido(app) else ""
@@ -688,7 +724,7 @@ def main():
     escuta = escutar(caminho)
     leitor = medidor.Leitor()
     daemon = Daemon(lambda: medidor.coletar(leitor), intervalo=args.intervalo,
-                    achar=(lambda: args.porta) if args.porta else achar_porta, escuta=escuta)
+                    achar=(lambda: args.porta) if args.porta else achar_porta, escuta=escuta, ler_mac=vigias.ler)
     for sinal in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sinal, lambda *_: daemon.parar())
     entrada = None

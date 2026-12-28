@@ -10,6 +10,8 @@ import unittest
 import daemon
 
 USO = {"hora": "10:00", "dados": {"hoje": {}}}
+MAC = {"bateria": 80, "tomada": True, "disco": 50, "carga": 1.0, "nucleos": 8}
+FRACA = dict(MAC, bateria=18, tomada=False)
 
 
 class PlacaFalsa:
@@ -79,10 +81,10 @@ class TesteDaemon(unittest.TestCase):
         reconectar, daemon.RECONECTAR = daemon.RECONECTAR, 0.1
         self.addCleanup(setattr, daemon, "RECONECTAR", reconectar)
 
-    def iniciar(self, coletar=lambda: USO, intervalo=60):
+    def iniciar(self, coletar=lambda: USO, intervalo=60, ler_mac=None):
         self.d = daemon.Daemon(coletar, achar=lambda: self.porta, intervalo=intervalo,
                                registrar=self.registro.append,
-                               reiniciar=lambda fd: None)
+                               reiniciar=lambda fd: None, ler_mac=ler_mac, intervalo_mac=0.02)
         t = threading.Thread(target=self.d.rodar)
         t.start()
 
@@ -161,6 +163,76 @@ class TesteDaemon(unittest.TestCase):
         self.esperar("erro ao somar")
         self.placa.enviar({"tipo": "toque", "x": 1, "y": 2})
         self.esperar("toque x=1 y=2")
+
+    def silencio(self):
+        """Confirma o que ainda houver e devolve os tipos recebidos."""
+        tipos = []
+        while True:
+            msg = self.placa.ler(0.3)
+            if not msg:
+                return tipos
+            self.placa.enviar({"tipo": "ok", "id": msg["id"]})
+            tipos.append(msg["tipo"])
+
+    def aviso(self):
+        msg = self.placa.ler_tipo("aviso")
+        del msg["id"]
+        return msg
+
+    def test_aviso_do_mac_chega_so_quando_muda(self):
+        leitura = dict(MAC)
+        self.iniciar(ler_mac=lambda: leitura)
+        self.assertEqual(self.aviso(), {"tipo": "aviso", "n": 0})
+        self.silencio()
+        leitura.update(FRACA)
+        self.assertEqual(self.aviso(), {"tipo": "aviso", "n": 1, "titulo": "Bateria fraca",
+                                        "texto": "18%, fora da tomada", "nivel": "atencao", "app": "mac"})
+        self.esperar("aviso do Mac: Bateria fraca (18%, fora da tomada)")
+        self.assertNotIn("aviso", self.silencio())
+        leitura.update(MAC)
+        self.assertEqual(self.aviso()["n"], 0)
+        self.esperar("aviso do Mac: nenhum")
+
+    def test_dispensar_aviso(self):
+        self.iniciar(ler_mac=lambda: dict(FRACA, disco=95))
+        self.esperar("aviso do Mac: Bateria fraca")
+        self.silencio()
+        for n in (True, "1", 1.0, None):
+            self.placa.enviar({"tipo": "dispensar_aviso", "n": n})
+        self.assertEqual(self.silencio(), [])
+        self.placa.enviar({"tipo": "dispensar_aviso", "n": 1})
+        self.assertEqual(self.aviso()["n"], 2)
+        self.placa.enviar({"tipo": "dispensar_aviso", "n": 1})  # toque atrasado
+        self.assertEqual(self.silencio(), [])
+        self.placa.enviar({"tipo": "dispensar_aviso", "n": 2})
+        self.assertEqual(self.aviso(), {"tipo": "aviso", "n": 0})
+
+    def test_ordem_e_reenvio_do_aviso(self):
+        self.iniciar(ler_mac=lambda: FRACA)
+        self.esperar("aviso do Mac")
+        self.placa.ler_tipo("uso")
+        self.silencio()
+        self.placa.enviar({"tipo": "pronto"})
+        self.assertEqual(self.silencio(), ["pedidos", "alertas", "aviso", "atividade", "uso"])
+
+    def test_firmware_antigo_recusa_o_aviso_e_a_fila_segue(self):
+        self.iniciar()
+        msg = self.placa.ler(3)
+        while msg["tipo"] != "aviso":
+            self.placa.enviar({"tipo": "ok", "id": msg["id"]})
+            msg = self.placa.ler(3)
+        self.placa.enviar({"tipo": "ok", "id": msg["id"], "erro": "tipo"})
+        self.placa.ler_tipo("uso")
+
+    def test_erro_na_leitura_do_mac_nao_derruba(self):
+        self.iniciar(ler_mac=lambda: 1 / 0)
+        self.esperar("erro ao ler o Mac")
+        self.placa.ler_tipo("uso")
+
+    def test_leitura_estranha_nao_derruba(self):
+        self.iniciar(ler_mac=lambda: None)
+        self.esperar("erro ao vigiar o Mac")
+        self.placa.ler_tipo("uso")
 
 
 class TesteTrava(unittest.TestCase):

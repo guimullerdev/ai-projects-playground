@@ -12,7 +12,7 @@ import unittest
 import configurar_wifi
 import daemon
 import rede
-from test_daemon import USO, PlacaFalsa
+from test_daemon import FRACA, USO, PlacaFalsa
 
 CHAVE = "ab" * 32
 
@@ -153,6 +153,19 @@ class TesteDaemonRede(Base):
         self.esperar(lambda: "placa conectada por Wi-Fi" in self.registro)
         p.enviar({"tipo": "toque", "x": 1, "y": 2, "ms": 3})
         self.esperar(lambda: "toque x=1 y=2 ms=3" in self.registro)
+
+    def test_aviso_do_mac_por_wifi_e_na_reconexao(self):
+        p = self.placa_rede(self.porta)
+        p.ler_tipo("uso")
+        self.d.leituras.put(FRACA)  # como faz a thread que le o Mac
+        self.d._acordar()
+        self.assertEqual(p.ler_tipo("aviso")["titulo"], "Bateria fraca")
+        p.fechar()
+        self.esperar(lambda: self.d.rede is None)
+        p = self.placa_rede(self.porta)
+        self.assertEqual(p.ler_tipo("aviso")["n"], 1)
+        p.enviar({"tipo": "dispensar_aviso", "n": 1})
+        self.assertEqual(p.ler_tipo("aviso")["n"], 0)
 
     def test_pedido_por_wifi_vira_so_um_aviso(self):
         p = self.placa_rede(self.porta)
