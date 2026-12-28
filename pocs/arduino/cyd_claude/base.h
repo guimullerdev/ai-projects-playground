@@ -8,7 +8,7 @@
 #include "FreeSansBold10pt7b.h"
 #include "rede.h"
 
-#define SISTEMA_VERSAO "1.1"
+#define SISTEMA_VERSAO "1.2"
 
 const int LARGURA = 320, ALTURA = 240;
 const int MENU_W = 52, ABA_H = 62, STATUS_Y = 3 * ABA_H;  // menu na lateral; embaixo dele, a hora e a bolinha
@@ -114,6 +114,30 @@ void gravaAjuste(const char *nome, const String &valor) {
   p.begin("sistema", false);
   p.putString(nome, valor);
   p.end();
+}
+
+// Luz da tela. Ao piscar, as fases impares usam a luz trocada: mais fraca ou, no nivel mais baixo, mais forte.
+const int NIVEIS[] = {20, 60, 130, 255};
+const int LUZ_FRACA = 4, LUZ_FORTE = 130;
+const uint32_t PISCA_MS = 120;
+int brilho = 3, fasesLuz = 0;
+uint32_t faseLuzDesde = 0;
+
+void aplicaBrilho() {
+  ledcWrite(LUZ, fasesLuz % 2 == 0 ? NIVEIS[brilho] : brilho ? LUZ_FRACA : LUZ_FORTE);
+}
+
+void piscaLuz() {
+  fasesLuz = 5;  // 3 trocadas e 2 normais entre elas
+  faseLuzDesde = millis();
+  aplicaBrilho();
+}
+
+void passoLuz() {
+  if (!fasesLuz || millis() - faseLuzDesde < PISCA_MS) return;
+  fasesLuz--;
+  faseLuzDesde = millis();
+  aplicaBrilho();
 }
 
 // Hora: vem do Mac e, por Wi-Fi, tambem da internet (rede.h). Sem nenhum dos dois, fica desconhecida ao ligar.

@@ -236,11 +236,12 @@ Há dois tipos de app, e a tela inicial mostra os dois do mesmo jeito:
 - **Scope:**
   - `host/vigias.py` decide os avisos sem depender da placa nem do daemon. O daemon lê o Mac a cada 60 s, em outra thread.
   - Regras: bateria fora da tomada em 20% ou menos, e de novo em 10% ou menos; disco com 90% ou mais em uso; carga média de 5 minutos maior ou igual ao número de núcleos.
+  - Só a bateria em 10% ou menos usa `nivel` `erro`. Os outros usam `atencao`.
   - Um aviso por ocorrência. Ele volta a valer quando a situação melhora: tomada ligada ou bateria acima de 25%, disco abaixo de 88%, carga abaixo de 70% dos núcleos. O do processador também espera 30 minutos desde o anterior.
   - Se a situação se resolver, o aviso sai da tela sozinho. Vários avisos entram em fila, um por vez.
   - Contrato, também por Wi-Fi. Mac → placa: `{"tipo":"aviso","id":1,"n":3,"titulo":"Bateria fraca","texto":"18%, fora da tomada","nivel":"atencao","app":"mac"}`, com `nivel` `atencao` ou `erro`, `titulo` até 21 letras e `texto` até 22, sem acentos. `n` 0 limpa. Placa → Mac: `{"tipo":"dispensar_aviso","n":3}`.
   - A luz da tela pisca 3 vezes quando qualquer janela de notificação abre, porque o LED fica atrás da placa. Sem travar o toque, e volta ao brilho escolhido.
-- **UI:** notificação — mesma janela, com título e texto do aviso, botões OK e ABRIR (abre o app Mac). Sem o app instalado, só OK. Aparece também dentro do Claude, menos quando um alerta ou pedido dele ocupa a tela inteira. Ordem: pedidos, avisos do Claude, avisos do Mac. O LED fica amarelo.
+- **UI:** notificação — mesma janela, com título e texto do aviso, botões OK e ABRIR (abre o app Mac). Sem o app instalado, só OK. Aparece também dentro do Claude, menos quando um alerta ou pedido dele ocupa a tela inteira, ou na aba APROVAR com pedidos. Ordem: pedidos, avisos do Claude, avisos do Mac. O LED fica amarelo, a não ser que o Claude tenha um erro.
 - **Out of scope:** som, mudar os limites pela placa e avisos de outros apps.
 - **Likely files:** `host/vigias.py`, `host/test_vigias.py`, `host/daemon.py`, `host/test_daemon.py`, `host/test_rede.py`, `sistema.h`, `cyd_claude.ino`, `app_ajustes.h`, `base.h`, `README.md`, `UI.md` (em `pocs/arduino/cyd_claude/`)
 - **Done criteria:**
@@ -248,7 +249,7 @@ Há dois tipos de app, e a tela inicial mostra os dois do mesmo jeito:
   - O firmware compila com `min_spiffs` abaixo de 70% e tem a versão 1.2.
   - Na placa, um aviso simulado abre a janela com o Relógio aberto e some quando é resolvido.
 - **Risk:** aviso repetido demais perde o valor; por isso cada regra só volta a valer depois de melhorar.
-- [ ] done
+- [ ] done — código pronto e gravado (versão 1.2). Conferido na placa com leituras simuladas: abre, troca de 18% para 9%, entra em fila, aparece dentro do Claude e fecha sozinho. Falta conferir OK e ABRIR pelo toque, a piscada e o aviso por Wi-Fi.
 
 ## Open questions
 

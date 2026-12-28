@@ -32,6 +32,13 @@ struct Alerta {
   String estado, projeto, detalhe, hora;
 } alerta;
 
+// Aviso do Mac: bateria, disco ou processador. n 0 quer dizer nenhum.
+struct Aviso {
+  uint32_t n = 0;
+  String titulo, texto, app;
+  bool erro = false;
+} aviso;
+
 const int MAX_ITENS = 3, ITEM_LINHAS = 6;
 struct Item {
   bool aprovar = false, enviado = false;
@@ -43,7 +50,8 @@ int nItens = 0, totalPedidos = 0;
 void acendeLed() {
   bool espera = totalPedidos || (alerta.total && alerta.estado == "espera");
   bool erro = !espera && alerta.total && alerta.estado == "erro";
-  led(espera || erro, espera || (alerta.total && !erro), false);  // amarelo, vermelho ou verde
+  bool amarelo = espera || (!erro && aviso.n);
+  led(amarelo || erro, amarelo || (alerta.total && !erro), false);  // amarelo, vermelho ou verde
 }
 
 void dispensaAlerta(uint32_t n) {
@@ -53,9 +61,35 @@ void dispensaAlerta(uint32_t n) {
   envia(msg);
 }
 
+void recebeAviso(JsonDocument &doc) {
+  Aviso novo;
+  novo.n = doc["n"];
+  if (novo.n) {
+    novo.titulo = doc["titulo"] | "";
+    novo.texto = doc["texto"] | "";
+    novo.app = doc["app"] | "";
+    novo.erro = doc["nivel"] == "erro";
+  }
+  aviso = novo;  // quem mostra ou fecha a janela e passoJanela()
+  acendeLed();
+}
+
+void dispensaAviso() {
+  JsonDocument msg;
+  msg["tipo"] = "dispensar_aviso";
+  msg["n"] = aviso.n;
+  envia(msg);
+  aviso = Aviso();
+  acendeLed();
+}
+
+enum Origem { DO_PEDIDO, DO_ALERTA, DO_MAC };
+
 struct Janela {
   String mostra;  // o que esta na tela; vazia se nao ha notificacao
-  bool pedido = false;
+  Origem origem = DO_PEDIDO;
+  uint32_t n = 0;          // o alerta ou aviso que esta na tela
+  bool temAbrir = true;    // sem o app do aviso, so ha o botao OK
   uint32_t desenhada = 0;
   uint32_t alertaVisto = 0;
   std::vector<String> vistos;  // pedidos em que o usuario tocou em DEPOIS
@@ -223,22 +257,47 @@ void marcaVistos() {
   janela.totalVisto = totalPedidos;
 }
 
-void desenhaJanela() {
-  bool espera = janela.pedido || alerta.estado == "espera", erro = !espera && alerta.estado == "erro";
-  uint16_t cor = espera ? AMARELO : erro ? VERMELHO : VERDE;
+void molduraJanela(uint16_t cor, uint16_t corTexto, const String &nome) {
   gfx->fillRoundRect(9, 53, 302, 178, 12, CINZA);
   gfx->fillRoundRect(12, 56, 296, 172, 10, FUNDO);
   gfx->fillRoundRect(12, 56, 296, 36, 10, cor);
   gfx->fillRect(12, 76, 296, 16, cor);
-  texto(22, 67, 2, espera ? TEXTO : CLARO, janela.pedido ? "Claude pede aprovacao" : espera ? "Responda no Mac" : erro ? "Parou: erro" : "Terminou");
-  String de = janela.pedido ? itens[0].pasta : alerta.projeto;
-  if (janela.pedido) de = de.substring(de.lastIndexOf('/') + 1);
+  texto(22, 67, 2, corTexto, nome);
+}
+
+void desenhaAviso() {
+  molduraJanela(aviso.erro ? VERMELHO : AMARELO, aviso.erro ? CLARO : TEXTO, corta(aviso.titulo, 22));
+  texto(22, 102, 2, TEXTO, corta(aviso.texto, 22));
+  texto(22, 126, 2, CINZA, "Aviso do Mac");
+  janela.temAbrir = achaApp(aviso.app) >= 0;
+  botao(22, 156, janela.temAbrir ? 132 : 276, 62, PAINEL, TEXTO, "OK");
+  if (janela.temAbrir) botao(166, 156, 132, 62, LARANJA, CLARO, "ABRIR");
+  janela.desenhada = millis();
+}
+
+void desenhaJanela() {
+  if (janela.origem == DO_MAC) return desenhaAviso();
+  bool pedido = janela.origem == DO_PEDIDO;
+  bool espera = pedido || alerta.estado == "espera", erro = !espera && alerta.estado == "erro";
+  uint16_t cor = espera ? AMARELO : erro ? VERMELHO : VERDE;
+  molduraJanela(cor, espera ? TEXTO : CLARO, pedido ? "Claude pede aprovacao" : espera ? "Responda no Mac" : erro ? "Parou: erro" : "Terminou");
+  String de = pedido ? itens[0].pasta : alerta.projeto;
+  if (pedido) de = de.substring(de.lastIndexOf('/') + 1);
   texto(22, 102, 2, TEXTO, corta(de, 22));
-  int total = janela.pedido ? totalPedidos : alerta.total;
-  texto(22, 126, 2, CINZA, janela.pedido ? String(total) + (total == 1 ? " pedido" : " pedidos") : total > 1 ? "+" + String(total - 1) + " aviso(s)" : corta(alerta.detalhe, 22));
+  int total = pedido ? totalPedidos : alerta.total;
+  texto(22, 126, 2, CINZA, pedido ? String(total) + (total == 1 ? " pedido" : " pedidos") : total > 1 ? "+" + String(total - 1) + " aviso(s)" : corta(alerta.detalhe, 22));
   botao(22, 156, 132, 62, PAINEL, TEXTO, espera ? "DEPOIS" : "OK");
   botao(166, 156, 132, 62, LARANJA, CLARO, "ABRIR");
   janela.desenhada = millis();
+}
+
+bool listaDePedidos();  // a aba APROVAR do Claude tem pedidos a responder
+
+// Os avisos do Mac nao cobrem uma decisao do Claude nem um app em tela inteira.
+bool cabeAviso() {
+  if (vista != NO_APP || atual < 0) return true;
+  App &a = apps[atual];
+  return !(a.cheio && a.cheio()) && !(a.id == "claude" && listaDePedidos());
 }
 
 // Decide se ha algo novo a mostrar por cima do app aberto.
@@ -246,33 +305,55 @@ void passoJanela() {
   if (ocupada) return;
   janela.totalVisto = min(janela.totalVisto, totalPedidos);
   String quer;
-  bool pedido = false;
+  Origem origem = DO_PEDIDO;
+  uint32_t n = 0;
   if (vista == NO_APP && atual >= 0 && apps[atual].id == "claude") {
     marcaVistos();  // o proprio app mostra
     janela.alertaVisto = alerta.total ? alerta.n : 0;
-  } else if (pedidoNovo()) {
-    pedido = true;
+  }
+  if (pedidoNovo()) {
     quer = "p" + String(totalPedidos) + (nItens ? itens[0].r : "");
   } else if (alerta.total && alerta.n != janela.alertaVisto) {
-    quer = "a" + String(alerta.n) + "/" + String(alerta.total);
+    origem = DO_ALERTA;
+    n = alerta.n;
+    quer = "a" + String(n) + "/" + String(alerta.total);
+  } else if (aviso.n && cabeAviso()) {
+    origem = DO_MAC;
+    n = aviso.n;
+    quer = "m" + String(n) + aviso.titulo;  // o contador recomeca com o daemon: outro titulo e outro aviso
   }
   if (quer == janela.mostra) return;
+  if (origem == DO_PEDIDO) n = totalPedidos;
+  // Pisca so com novidade: um pedido respondido no Mac tambem redesenha a janela.
+  bool nova = !janela.mostra.length() || origem != janela.origem || n > janela.n;
   janela.mostra = quer;
-  janela.pedido = pedido;
-  if (quer.length()) desenhaJanela();
-  else desenhaTudo();
+  janela.origem = origem;
+  janela.n = n;
+  if (!quer.length()) return desenhaTudo();
+  desenhaJanela();
+  if (nova) piscaLuz();
 }
 
 void abreClaude(bool pedidos);
 
 void tocaJanela(int x, int y, uint32_t inicio) {
   if (cedoDemais(inicio, janela.desenhada) || y < 150 || y > 226) return;
-  bool abrir = x >= 160, espera = janela.pedido || alerta.estado == "espera", pedido = janela.pedido;
+  bool abrir = x >= 160, pedido = janela.origem == DO_PEDIDO;
+  // Se o conteudo mudou depois do desenho, o toque era para o anterior; passoJanela() ja vai atualizar.
+  if (!pedido && janela.n != (janela.origem == DO_MAC ? aviso.n : alerta.n)) return;
+  if (janela.origem == DO_MAC) {
+    int app = abrir && janela.temAbrir ? achaApp(aviso.app) : -1;  // pode ter sido removido com a janela aberta
+    dispensaAviso();
+    janela.mostra = "";
+    if (app >= 0) abreApp(app);
+    else desenhaTudo();
+    return;
+  }
   if (pedido) {
     marcaVistos();
   } else {
     janela.alertaVisto = alerta.n;
-    if (!espera) {
+    if (alerta.estado != "espera") {
       dispensaAlerta(alerta.n);
       alerta = Alerta();
       acendeLed();

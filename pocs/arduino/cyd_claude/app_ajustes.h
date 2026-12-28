@@ -2,15 +2,9 @@
 #pragma once
 #include "biblioteca.h"
 
-const int NIVEIS[] = {20, 60, 130, 255};
-int brilho = 3;
 bool naBiblioteca = false, confirmaRemover = false;
 int appBiblioteca = 0;
 uint32_t ajustesDesenhado = 0;
-
-void aplicaBrilho() {
-  ledcWrite(LUZ, NIVEIS[brilho]);
-}
 
 void iniciaBrilho() {
   brilho = constrain((int)leAjuste("brilho", "3").toInt(), 0, 3);

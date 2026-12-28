@@ -71,6 +71,10 @@ void abreClaude(bool pedidos) {
   abreApp(achaApp("claude"));
 }
 
+bool listaDePedidos() {
+  return aba == ABA_PEDIDOS && totalPedidos;
+}
+
 // Diz ao Mac qual firmware esta rodando, para ele saber se uma atualizacao valeu.
 void enviaEstado() {
   JsonDocument msg;
@@ -93,7 +97,7 @@ void mudaOrigem(bool daRede) {
 // Por Wi-Fi so entra o que esta aqui: nada que configure a rede ou abra um pedido de permissao.
 bool valePorRede(const String &tipo, JsonDocument &doc) {
   if (tipo == "pedidos") return doc["total"] == 0;
-  for (const char *t : {"uso", "alertas", "atividade", "aba", "instalar", "remover", "apps", "painel", "ota", "bloco", "ota_fim"}) {
+  for (const char *t : {"uso", "alertas", "aviso", "atividade", "aba", "instalar", "remover", "apps", "painel", "ota", "bloco", "ota_fim"}) {
     if (tipo == t) return true;
   }
   return false;
@@ -134,6 +138,7 @@ void recebe(const String &json, bool daRede) {
     recebeUso(doc);
     ota::confirmaFirmware();
   } else if (tipo == "alertas" && doc["total"].is<int>()) recebeAlertas(doc);
+  else if (tipo == "aviso" && doc["n"].is<uint32_t>()) recebeAviso(doc);
   else if (tipo == "permissao" && doc["linhas"].is<JsonArray>()) recebePermissao(doc);
   else if (tipo == "pedidos" && doc["itens"].is<JsonArray>()) recebePedidos(doc);
   else if (tipo == "atividade" && doc["trabalhando"].is<int>()) trabalhando = doc["trabalhando"];
@@ -256,8 +261,10 @@ void loop() {
   leToque();
   ota::passo();
   passoSistema();
+  passoLuz();
   if (conectado && millis() - ultimoDado > SEM_DADOS_MS) {
     conectado = false;
+    aviso = Aviso();
     claudeSemMac();
   }
 }
