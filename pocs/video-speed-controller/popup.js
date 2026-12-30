@@ -1,84 +1,120 @@
-const DEFAULT_SPEED = 1;
-const STEP = 0.1;
-const MIN_SPEED = 0.1;
-const MAX_SPEED = 16;
+const { DEFAULT_SPEED, STEP, clamp, format } = VSC.speed;
+const { hostOf, isAlwaysBlocked, isDisabled, toggle } = VSC.siteRules;
+const history = VSC.history;
 
-const speedDisplay = document.getElementById('speedDisplay');
-const speedSlider = document.getElementById('speedSlider');
-const decreaseBtn = document.getElementById('decreaseBtn');
-const increaseBtn = document.getElementById('increaseBtn');
-const resetBtn = document.getElementById('resetBtn');
-const presets = document.getElementById('presets');
-const autoAdSpeedToggle = document.getElementById('autoAdSpeedToggle');
-const adSpeedSelect = document.getElementById('adSpeedSelect');
+const MAX_LISTED = 10;
+const element = (id) => document.getElementById(id);
 
-let activeTabId = null;
+const speedDisplay = element('speedDisplay');
+const speedSlider = element('speedSlider');
+const siteToggle = element('siteToggle');
+const adToggle = element('autoAdSpeedToggle');
+const adSelect = element('adSpeedSelect');
+const rememberToggle = element('rememberToggle');
 
-function clamp(value) {
-  return Math.min(MAX_SPEED, Math.max(MIN_SPEED, value));
-}
+let tabId = null;
+let host = null;
+let speed = DEFAULT_SPEED;
 
-function render(speed) {
+function renderSpeed(value) {
+  speed = clamp(value);
   speedDisplay.textContent = `${speed.toFixed(2)}x`;
   speedSlider.value = speed;
 }
 
-function setSpeed(speed) {
-  if (activeTabId == null) return;
-  const clamped = clamp(Number(speed.toFixed(2)));
-  render(clamped);
-  chrome.runtime.sendMessage({ type: 'vsc-set-speed', tabId: activeTabId, speed: clamped });
+function renderContext({ source, video } = {}) {
+  const texts = { channel: 'Velocidade salva deste canal', tab: 'Escolhida nesta aba' };
+  element('context').textContent = [video?.channel, texts[source]].filter(Boolean).join(' · ');
 }
 
-chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-  activeTabId = tab?.id ?? null;
-  if (activeTabId == null) {
-    render(DEFAULT_SPEED);
-    return;
-  }
-  chrome.runtime.sendMessage({ type: 'vsc-get-speed', tabId: activeTabId }, (response) => {
-    render(response?.speed ?? DEFAULT_SPEED);
+function renderSite(disabledSites) {
+  const blocked = host == null || isAlwaysBlocked(host);
+  const active = !blocked && !isDisabled(host, disabledSites);
+  siteToggle.checked = active;
+  siteToggle.disabled = blocked;
+  element('siteLabel').textContent = blocked ? 'Não funciona nesta página' : `Ativa em ${host}`;
+  document
+    .querySelectorAll('.slider-row button, .slider-row input, .presets button, .reset')
+    .forEach((control) => (control.disabled = !active));
+}
+
+function renderList(id, rows) {
+  const items = rows.map(([label, value]) => {
+    const item = document.createElement('li');
+    [label, format(value)].forEach((text) => {
+      const span = document.createElement('span');
+      span.textContent = text;
+      item.append(span);
+    });
+    item.title = label;
+    return item;
   });
-});
+  if (!items.length) {
+    const item = document.createElement('li');
+    item.textContent = 'Nada salvo ainda';
+    items.push(item);
+  }
+  element(id).replaceChildren(...items);
+}
 
-// Mantém o popup atualizado se a velocidade mudar por atalho enquanto ele está aberto.
+function renderHistory(stored) {
+  const { channels, recent } = history.sanitize(stored);
+  const sorted = Object.values(channels).sort((a, b) => b.updatedAt - a.updatedAt);
+  renderList('channelList', sorted.slice(0, MAX_LISTED).map((item) => [item.name, item.speed]));
+  renderList('recentList', recent.slice(0, MAX_LISTED).map((item) => [item.title || item.videoId, item.speed]));
+}
+
+function setSpeed(value) {
+  if (tabId == null) return;
+  renderSpeed(value);
+  chrome.runtime.sendMessage({ type: 'vsc-set-speed', tabId, speed });
+}
+
+async function start() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  tabId = tab?.id ?? null;
+  host = hostOf(tab?.url);
+
+  const settings = await chrome.storage.sync.get(['adSpeed', 'autoAdSpeedEnabled', 'rememberChannels', 'disabledSites']);
+  adToggle.checked = settings.autoAdSpeedEnabled !== false;
+  adSelect.value = VSC.adCurve.clampAdSpeed(settings.adSpeed) < 2.5 ? '2' : '3';
+  rememberToggle.checked = settings.rememberChannels !== false;
+  renderSite(settings.disabledSites);
+  renderHistory((await chrome.storage.local.get('history')).history);
+
+  if (tabId == null) return;
+  const state = await chrome.runtime.sendMessage({ type: 'vsc-get-state', tabId });
+  renderSpeed(state?.speed);
+  renderContext(state);
+}
+
+// Mantém o popup atualizado se algo mudar enquanto ele está aberto.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'session' || activeTabId == null) return;
-  const change = changes[`speed_${activeTabId}`];
-  if (typeof change?.newValue === 'number') render(change.newValue);
+  const state = changes[`tab_${tabId}`]?.newValue;
+  if (area === 'session' && state) {
+    renderSpeed(state.speed);
+    renderContext(state);
+  }
+  if (area === 'local' && changes.history) renderHistory(changes.history.newValue);
+  if (area === 'sync' && changes.disabledSites) renderSite(changes.disabledSites.newValue);
 });
 
-chrome.storage.sync.get(['adSpeed', 'autoAdSpeedEnabled'], (result) => {
-  autoAdSpeedToggle.checked = result.autoAdSpeedEnabled !== false;
-  adSpeedSelect.value = String(Math.min(3, result.adSpeed || 3));
+siteToggle.addEventListener('change', async () => {
+  const { disabledSites } = await chrome.storage.sync.get('disabledSites');
+  chrome.storage.sync.set({ disabledSites: toggle(host, disabledSites, !siteToggle.checked) });
+});
+adToggle.addEventListener('change', () => chrome.storage.sync.set({ autoAdSpeedEnabled: adToggle.checked }));
+adSelect.addEventListener('change', () => chrome.storage.sync.set({ adSpeed: Number(adSelect.value) }));
+rememberToggle.addEventListener('change', () => chrome.storage.sync.set({ rememberChannels: rememberToggle.checked }));
+element('clearBtn').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'vsc-clear-history', tabId }));
+
+speedSlider.addEventListener('input', () => setSpeed(speedSlider.value));
+element('decreaseBtn').addEventListener('click', () => setSpeed(speed - STEP));
+element('increaseBtn').addEventListener('click', () => setSpeed(speed + STEP));
+element('resetBtn').addEventListener('click', () => setSpeed(DEFAULT_SPEED));
+element('presets').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-speed]');
+  if (button) setSpeed(button.dataset.speed);
 });
 
-autoAdSpeedToggle.addEventListener('change', () => {
-  chrome.storage.sync.set({ autoAdSpeedEnabled: autoAdSpeedToggle.checked });
-});
-
-adSpeedSelect.addEventListener('change', () => {
-  chrome.storage.sync.set({ adSpeed: Number(adSpeedSelect.value) });
-});
-
-speedSlider.addEventListener('input', (event) => {
-  setSpeed(Number(event.target.value));
-});
-
-decreaseBtn.addEventListener('click', () => {
-  setSpeed(Number(speedSlider.value) - STEP);
-});
-
-increaseBtn.addEventListener('click', () => {
-  setSpeed(Number(speedSlider.value) + STEP);
-});
-
-resetBtn.addEventListener('click', () => {
-  setSpeed(DEFAULT_SPEED);
-});
-
-presets.addEventListener('click', (event) => {
-  const target = event.target.closest('button[data-speed]');
-  if (!target) return;
-  setSpeed(Number(target.dataset.speed));
-});
+start();
