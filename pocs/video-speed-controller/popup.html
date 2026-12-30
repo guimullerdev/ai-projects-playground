@@ -8,7 +8,13 @@
   <body>
     <h1>Velocidade do vídeo</h1>
 
+    <label class="toggle-row" id="siteRow">
+      <input type="checkbox" id="siteToggle" checked />
+      <span id="siteLabel">Ativa neste site</span>
+    </label>
+
     <div class="speed-display" id="speedDisplay">1.00x</div>
+    <p class="context" id="context"></p>
 
     <div class="slider-row">
       <button id="decreaseBtn" title="Diminuir (S)">−</button>
@@ -40,12 +46,31 @@
         <select id="adSpeedSelect">
           <option value="2">2x</option>
           <option value="3" selected>3x</option>
-                  </select>
+        </select>
       </div>
     </div>
 
+    <hr />
+
+    <label class="toggle-row">
+      <input type="checkbox" id="rememberToggle" checked />
+      Lembrar velocidade por canal (YouTube)
+    </label>
+    <details id="historySection">
+      <summary>Canais e vídeos salvos</summary>
+      <h2>Canais</h2>
+      <ul id="channelList"></ul>
+      <h2>Últimos vídeos</h2>
+      <ul id="recentList"></ul>
+      <button id="clearBtn" class="clear">Apagar tudo</button>
+    </details>
+
     <p class="hint">Atalhos na página: <strong>S</strong> diminui, <strong>D</strong> aumenta, <strong>R</strong> reseta.</p>
 
+    <script src="core/speed.js"></script>
+    <script src="core/ad-curve.js"></script>
+    <script src="core/site-rules.js"></script>
+    <script src="core/history.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>
